@@ -24,6 +24,22 @@ logger = logging.getLogger(__name__)
 from .providers import get_embedding_client
 
 
+def _cosine_similarity(a: List[float], b: List[float]) -> float:
+    """Cosine similarity between two equal-length vectors; 0.0 if either is empty/degenerate."""
+    if not a or not b or len(a) != len(b):
+        return 0.0
+    dot = 0.0
+    na = 0.0
+    nb = 0.0
+    for x, y in zip(a, b):
+        dot += x * y
+        na += x * x
+        nb += y * y
+    if na <= 0.0 or nb <= 0.0:
+        return 0.0
+    return dot / ((na ** 0.5) * (nb ** 0.5))
+
+
 async def extract_entities_with_llm(
     content: str, 
     llm_base_url: str = "http://localhost:11434",
@@ -358,25 +374,41 @@ class Neo4jGraphClient:
         """
         if not self._initialized:
             await self.initialize()
-        
+
         try:
-            # Generate embedding for the query
+            # Generate the query embedding and rank episodes by cosine similarity to it.
+            # (Previously this ignored the query and returned the first N episodes, so every
+            # question got the same arbitrary context — fixed here.)
             query_embedding = await self.generate_embedding(query)
-            
+
             async with self.driver.session() as session:
-                # Simple search - find episodes with similar content
+                # Pull a bounded set of candidate episodes with their stored embeddings,
+                # then rank in Python so this works on any Neo4j version (no vector index
+                # or GDS/APOC dependency required).
+                candidate_cap = max(limit * 50, 500)
                 results = await session.run(
                     """
                     MATCH (e:Episode)
+                    WHERE e.embedding IS NOT NULL
                     RETURN e.id as id, e.content as content, e.source as source,
-                           e.timestamp as timestamp
-                    LIMIT $limit
+                           e.timestamp as timestamp, e.embedding as embedding
+                    LIMIT $cap
                     """,
-                    limit=limit
+                    cap=candidate_cap,
                 )
-                
-                return [dict(record) for record in results]
-            
+                rows = [dict(record) async for record in results]
+
+            scored = []
+            for r in rows:
+                emb = r.get("embedding")
+                sim = _cosine_similarity(query_embedding, emb) if emb else 0.0
+                r.pop("embedding", None)  # don't leak the vector into results
+                r["score"] = sim
+                scored.append(r)
+
+            scored.sort(key=lambda x: x["score"], reverse=True)
+            return scored[:limit]
+
         except Exception as e:
             logger.error(f"Graph search failed: {e}")
             return []
@@ -413,7 +445,7 @@ class Neo4jGraphClient:
                     depth=depth
                 )
                 
-                related_entities = [dict(record) for record in results]
+                related_entities = [dict(record) async for record in results]
                 
                 return {
                     "central_entity": entity_name,
@@ -460,7 +492,7 @@ class Neo4jGraphClient:
                     name=entity_name
                 )
                 
-                timeline = [dict(record) for record in results]
+                timeline = [dict(record) async for record in results]
                 return timeline
         except Exception as e:
             logger.error(f"Failed to get entity timeline: {e}")

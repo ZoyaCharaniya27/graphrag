@@ -35,7 +35,14 @@ CREATE TABLE chunks (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE INDEX idx_chunks_embedding ON chunks USING ivfflat (embedding vector_cosine_ops) WITH (lists = 1);
+-- ANN index for the embedding column. Previously this was IVFFlat WITH (lists = 1),
+-- which puts every vector in a single list: a query then scans all vectors, so the
+-- "index" provides no pruning and the vector-search latency reported by the benchmark
+-- did not reflect a real ANN index (Z7). HNSW is used instead: it needs no lists tuning
+-- or training pass, gives strong recall out of the box, and matches cosine distance via
+-- vector_cosine_ops (the <=> operator). m / ef_construction are pgvector's documented
+-- defaults, stated explicitly here for reproducibility.
+CREATE INDEX idx_chunks_embedding ON chunks USING hnsw (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64);
 CREATE INDEX idx_chunks_document_id ON chunks (document_id);
 CREATE INDEX idx_chunks_chunk_index ON chunks (document_id, chunk_index);
 CREATE INDEX idx_chunks_content_trgm ON chunks USING GIN (content gin_trgm_ops);
@@ -84,7 +91,7 @@ BEGIN
         c.id AS chunk_id,
         c.document_id,
         c.content,
-        1 - (c.embedding <=> query_embedding) AS similarity,
+        (1 - (c.embedding <=> query_embedding))::DOUBLE PRECISION AS similarity,
         c.metadata,
         d.title AS document_title,
         d.source AS document_source
@@ -122,7 +129,7 @@ BEGIN
             c.id AS chunk_id,
             c.document_id,
             c.content,
-            1 - (c.embedding <=> query_embedding) AS vector_sim,
+            (1 - (c.embedding <=> query_embedding))::DOUBLE PRECISION AS vector_sim,
             c.metadata,
             d.title AS doc_title,
             d.source AS doc_source
@@ -135,7 +142,7 @@ BEGIN
             c.id AS chunk_id,
             c.document_id,
             c.content,
-            ts_rank_cd(to_tsvector('english', c.content), plainto_tsquery('english', query_text)) AS text_sim,
+            ts_rank_cd(to_tsvector('english', c.content), plainto_tsquery('english', query_text))::DOUBLE PRECISION AS text_sim,
             c.metadata,
             d.title AS doc_title,
             d.source AS doc_source
@@ -147,9 +154,9 @@ BEGIN
         COALESCE(v.chunk_id, t.chunk_id) AS chunk_id,
         COALESCE(v.document_id, t.document_id) AS document_id,
         COALESCE(v.content, t.content) AS content,
-        (COALESCE(v.vector_sim, 0) * (1 - text_weight) + COALESCE(t.text_sim, 0) * text_weight) AS combined_score,
-        COALESCE(v.vector_sim, 0) AS vector_similarity,
-        COALESCE(t.text_sim, 0) AS text_similarity,
+        (COALESCE(v.vector_sim, 0::DOUBLE PRECISION) * (1 - text_weight) + COALESCE(t.text_sim, 0::DOUBLE PRECISION) * text_weight)::DOUBLE PRECISION AS combined_score,
+        COALESCE(v.vector_sim, 0::DOUBLE PRECISION) AS vector_similarity,
+        COALESCE(t.text_sim, 0::DOUBLE PRECISION) AS text_similarity,
         COALESCE(v.metadata, t.metadata) AS metadata,
         COALESCE(v.doc_title, t.doc_title) AS document_title,
         COALESCE(v.doc_source, t.doc_source) AS document_source
