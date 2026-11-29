@@ -12,6 +12,7 @@ from benchmark.retrieval import (
     _rrf_merge,
     _source_matches,
     recall_at_k,
+    run_closed_book,
 )
 
 
@@ -87,3 +88,14 @@ def test_rrf_merge_respects_limit():
     graph = [_rec(f"g{i}", chunk_id=f"g{i}") for i in range(10)]
     merged = _rrf_merge(vector, graph, limit=5)
     assert len(merged) == 5
+
+
+def test_closed_book_baseline_has_no_context():
+    # Z4 baseline: no retrieval, zero latency, no records.
+    out = run_closed_book()
+    assert out.mode == "closed_book"
+    assert out.num_results == 0
+    assert out.latency_ms == 0.0
+    assert out.error == ""
+    # A labelled question therefore scores recall 0 (the model got no gold passage).
+    assert recall_at_k(out, "hotpotqa/g1.md") == (0, None, 0.0)

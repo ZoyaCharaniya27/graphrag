@@ -150,6 +150,17 @@ async def run_hybrid(
     return RetrievalOutcome("hybrid", merged, elapsed, "; ".join(errs))
 
 
+def run_closed_book() -> RetrievalOutcome:
+    """Closed-book baseline: NO retrieval. The model answers from its own parameters only.
+
+    This is a standard RAG baseline (a lower bound): comparing retrieval modes against
+    closed-book shows how much the retrieved context actually helps. Returns an empty
+    outcome with zero latency, so build_context produces no context and the generator
+    is prompted with the question alone (code-review defect Z4 — missing baselines).
+    """
+    return RetrievalOutcome("closed_book", [], 0.0)
+
+
 async def run_graph(query_text: str, limit: int) -> RetrievalOutcome:
     """Graph-only retrieval via the unchanged Neo4j knowledge-graph path."""
     start = time.perf_counter()

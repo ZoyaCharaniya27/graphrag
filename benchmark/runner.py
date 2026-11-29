@@ -181,6 +181,9 @@ async def _retrieve(mode, store, embedding, question, config):
         )
     if mode == "graph":
         return await retrieval.run_graph(question, config.limit)
+    if mode == "closed_book":
+        # Baseline: no retrieval at all; the generator answers from its own knowledge.
+        return retrieval.run_closed_book()
     out = retrieval.RetrievalOutcome(mode=mode)
     out.error = f"unknown_mode:{mode}"
     return out
