@@ -271,6 +271,17 @@ async def run_benchmark(config: BenchmarkConfig) -> str:
         len(questions),
     )
 
+    # Z6: the LLM-as-judge should be a model held out from the set being graded. If the
+    # judge is also one of the generators under test, it grades its own output, which
+    # biases the judge score. Warn loudly rather than silently producing a biased metric.
+    if config.judge_model and config.judge_model in config.llms:
+        logger.warning(
+            "LLM judge '%s' is ALSO a generator under test; it will grade its own "
+            "answers, which biases score_llm_judge. Use a held-out judge model for a "
+            "fair comparison (e.g. --judge <model-not-in---llms>).",
+            config.judge_model,
+        )
+
     rows: List[Dict[str, Any]] = []
     for backend in config.backends:
         try:

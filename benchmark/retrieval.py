@@ -19,8 +19,15 @@ from agent.vector_store import BaseVectorStore
 
 logger = logging.getLogger(__name__)
 
-# Max characters of a chunk's content included in the shared LLM context.
+# Max characters of a single chunk's content included in the shared LLM context.
 MAX_CHUNK_CHARS = 1200
+# Max characters of the TOTAL assembled context, shared across every retrieval mode and
+# backend. Without a total cap, modes that return more/larger chunks (e.g. fused hybrid)
+# feed the generator a bigger prompt than vector-only, so generation latency and token
+# usage are not comparable across modes (code-review defect Z6). Capping the total budget
+# identically for all modes makes the generation comparison apples-to-apples. At roughly
+# 4 chars/token this is ~1.5k tokens of context, comfortably inside small local models.
+MAX_CONTEXT_CHARS = 6000
 
 
 @dataclass
@@ -211,12 +218,22 @@ def recall_at_k(outcome: "RetrievalOutcome", relevant_sources):
     return hit, rank, multi_recall
 
 
-def build_context(outcome: RetrievalOutcome) -> str:
+def build_context(
+    outcome: RetrievalOutcome, max_context_chars: int = MAX_CONTEXT_CHARS
+) -> str:
     """
     Build a single context string from retrieved records. The same string is passed to
     every LLM so generation comparisons are fair.
+
+    Two budgets keep the comparison fair across retrieval modes (Z6):
+      * each chunk is truncated to ``MAX_CHUNK_CHARS``;
+      * the TOTAL assembled context is capped at ``max_context_chars`` (shared by every
+        mode/backend), so a mode that returns more or larger chunks does not get a bigger
+        generation prompt than another. Chunks are added in ranked order until the budget
+        is reached; the final chunk is trimmed to fit rather than dropped.
     """
     parts: List[str] = []
+    used = 0
     for i, rec in enumerate(outcome.records, start=1):
         # Vector/hybrid records use 'content'; graph records also use 'content'.
         content = (rec.get("content") or "").strip()
@@ -226,5 +243,16 @@ def build_context(outcome: RetrievalOutcome) -> str:
             content = content[:MAX_CHUNK_CHARS] + " ..."
         title = rec.get("document_title") or rec.get("source") or ""
         header = f"[{i}] {title}".strip()
-        parts.append(f"{header}\n{content}")
+        block = f"{header}\n{content}"
+
+        remaining = max_context_chars - used
+        if remaining <= 0:
+            break
+        if len(block) > remaining:
+            # Trim the last block to exactly fill the shared budget, then stop.
+            block = block[:remaining].rstrip() + " ..."
+            parts.append(block)
+            break
+        parts.append(block)
+        used += len(block) + 2  # +2 for the "\n\n" separator between blocks
     return "\n\n".join(parts)
