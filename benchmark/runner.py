@@ -117,11 +117,14 @@ async def _run_backend(
                 logger.error("Embedding failed for %s: %s", q.id, exc)
                 embedding = None
 
-            # With a live router (rules/llm) the router picks ONE mode for this question;
-            # otherwise run every configured mode (and oracle is computed later in report).
-            routed_mode = ""
+            # With a live router (rules/llm) the router picks ONE mode for this question.
+            # We still run EVERY routable mode so the report can compute a real oracle
+            # (best achievable mode) and the router's regret against it; without running
+            # the non-chosen modes, oracle == router and regret is trivially 0 (Z2).
+            # The router's choice is recorded only on the row for the mode it picked.
+            chosen_mode = ""
             if config.router in ("rules", "llm"):
-                routed_mode = await router.choose_mode(
+                chosen_mode = await router.choose_mode(
                     config.router, q.question, config.router_model
                 )
                 # Prominent, easy-to-spot statement of the routing decision.
@@ -129,14 +132,15 @@ async def _run_backend(
                     "ROUTE | %s | router=%s chose mode=%s for: %s",
                     q.id,
                     config.router,
-                    routed_mode.upper(),
+                    chosen_mode.upper(),
                     q.question[:70],
                 )
-                modes_to_run = [routed_mode]
-            else:
-                modes_to_run = config.modes
+            modes_to_run = config.modes
 
             for mode in modes_to_run:
+                # Tag the router's chosen mode on its row only; other modes stay unrouted
+                # so they serve as the comparison set for the oracle.
+                routed_mode = chosen_mode if mode == chosen_mode else ""
                 outcome = await _retrieve(mode, store, embedding, q.question, config)
                 context = retrieval.build_context(outcome)
                 # recall@k is a property of the retrieval (same for every LLM on this cell)
