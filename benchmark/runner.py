@@ -34,8 +34,10 @@ CSV_FIELDS = [
     "generation_latency_ms",
     "num_context_chunks",
     "relevant_source",
+    "num_gold",
     "recall_at_k",
     "relevant_rank",
+    "multi_hop_recall",
     "prompt_tokens",
     "completion_tokens",
     "total_tokens",
@@ -138,8 +140,9 @@ async def _run_backend(
                 outcome = await _retrieve(mode, store, embedding, q.question, config)
                 context = retrieval.build_context(outcome)
                 # recall@k is a property of the retrieval (same for every LLM on this cell)
-                recall_hit, recall_rank = retrieval.recall_at_k(
-                    outcome, q.relevant_source
+                gold = q.relevant_sources or q.relevant_source
+                recall_hit, recall_rank, multi_recall = retrieval.recall_at_k(
+                    outcome, gold
                 )
                 for model_name in config.llms:
                     gen = await llm_runner.generate(q.question, context, model_name)
@@ -147,7 +150,7 @@ async def _run_backend(
                     rows.append(
                         _build_row(
                             backend, mode, q, model_name, outcome, gen, context,
-                            score, recall_hit, recall_rank, routed_mode,
+                            score, recall_hit, recall_rank, routed_mode, multi_recall,
                         )
                     )
     finally:
@@ -202,9 +205,13 @@ async def _score(q: EvalQuestion, gen, config: BenchmarkConfig):
 
 def _build_row(
     backend, mode, q, model_name, outcome, gen, context, score,
-    recall_hit=None, recall_rank=None, routed_mode="",
+    recall_hit=None, recall_rank=None, routed_mode="", multi_recall=None,
 ) -> Dict[str, Any]:
     errors = [e for e in (outcome.error, gen.error) if e]
+    # num_gold = number of distinct gold passages for this question.
+    num_gold = len(q.relevant_sources) if q.relevant_sources else (
+        1 if q.relevant_source else 0
+    )
     row = {
         "backend": backend,
         "mode": mode,
@@ -216,8 +223,10 @@ def _build_row(
         "generation_latency_ms": round(gen.generation_latency_ms, 2),
         "num_context_chunks": outcome.num_results,
         "relevant_source": q.relevant_source or "",
+        "num_gold": num_gold,
         "recall_at_k": "" if recall_hit is None else recall_hit,
         "relevant_rank": "" if recall_rank is None else recall_rank,
+        "multi_hop_recall": "" if multi_recall is None else round(multi_recall, 4),
         "prompt_tokens": gen.prompt_tokens if gen.prompt_tokens is not None else "",
         "completion_tokens": (
             gen.completion_tokens if gen.completion_tokens is not None else ""

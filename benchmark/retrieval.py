@@ -176,21 +176,39 @@ def _source_matches(record_source: str, relevant_source: str) -> bool:
     return rs.rsplit("/", 1)[-1] == want.rsplit("/", 1)[-1]
 
 
-def recall_at_k(outcome: "RetrievalOutcome", relevant_source: str):
-    """Compute recall@k signals for one retrieval.
+def recall_at_k(outcome: "RetrievalOutcome", relevant_sources):
+    """Compute recall@k signals for one retrieval against one or more gold sources.
 
-    Returns ``(hit, rank)`` where ``hit`` is 1 if the relevant source appears among the
-    retrieved records (0 otherwise), and ``rank`` is the 1-based position of the first
-    matching record (or None if not retrieved). Returns ``(None, None)`` when the question
-    has no labelled relevant source, so recall is simply not scored for it.
+    ``relevant_sources`` may be a single path (str) or a list of gold paths (multi-hop).
+
+    Returns ``(hit, rank, multi_recall)`` where:
+      * ``hit``         — 1 if ANY gold source is in the retrieved records, else 0.
+      * ``rank``        — 1-based position of the first retrieved gold source (None if none).
+      * ``multi_recall``— fraction of gold sources retrieved (e.g. 2 golds, 1 found -> 0.5).
+                          For single-gold questions this equals ``hit``.
+    Returns ``(None, None, None)`` when there are no labelled gold sources.
     """
-    if not relevant_source:
-        return None, None
+    if not relevant_sources:
+        return None, None, None
+    if isinstance(relevant_sources, str):
+        relevant_sources = [relevant_sources]
+    golds = [g for g in relevant_sources if g]
+    if not golds:
+        return None, None, None
+
+    found_rank = {}  # gold -> first rank it was retrieved at
     for i, rec in enumerate(outcome.records, start=1):
-        src = rec.get("document_source") or rec.get("source") or ""
-        if _source_matches(str(src), relevant_source):
-            return 1, i
-    return 0, None
+        src = str(rec.get("document_source") or rec.get("source") or "")
+        for g in golds:
+            if g not in found_rank and _source_matches(src, g):
+                found_rank[g] = i
+
+    if not found_rank:
+        return 0, None, 0.0
+    hit = 1
+    rank = min(found_rank.values())
+    multi_recall = len(found_rank) / len(golds)
+    return hit, rank, multi_recall
 
 
 def build_context(outcome: RetrievalOutcome) -> str:
